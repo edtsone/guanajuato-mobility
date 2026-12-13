@@ -1081,180 +1081,121 @@
   #mobility-motion-control .mm-status {font-size:9px}
 }
 </style>
-<script id="mobility-motion-script">
-(function() {
-  const map = map_0731f1b4d680496df2ac5f62c33687f5;
-  const routes = {};
-  const groups = {
-    "Central de Autobuses - Silao": feature_group_749a210daa9e1f37c51e210263d21b3f,
-    "Guanajuato - Cerro del Cubilete": feature_group_5e360495cfef4709dc93affe34b000d1,
-    "Guanajuato - El Cubilete": feature_group_2fb3ac01b1d735c35800f6a560a50794,
-    "Guanajuato - Los Infantes": feature_group_e550b38195baff1ff73362d456b407b4,
-    "Guanajuato - Xoconoxtle": feature_group_b458cc08af5aa951dfe8aa18a1f25b48,
-  };
-  let busMarker = null, originMarker = null, destinationMarker = null, glowLine = null;
-  let raf = null, elapsedBeforePause = 0, lastFrameTime = null, isPaused = false, duration = 14000, activePath = [], routeSelect = null;
-  let progressBar, statusText, playButton;
 
-  function clearSimulation() {
-    if (raf) cancelAnimationFrame(raf);
-    raf = null; elapsedBeforePause = 0; lastFrameTime = null; isPaused = false;
-    [busMarker, originMarker, destinationMarker, glowLine].forEach(layer => {
-      if (layer && map.hasLayer(layer)) map.removeLayer(layer);
-    });
-    busMarker = originMarker = destinationMarker = glowLine = null;
-    activePath = [];
-    if (progressBar) progressBar.style.width = "0%";
-    if (statusText) statusText.textContent = "Selecciona una ruta y pulsa Iniciar recorrido.";
-    if (playButton) playButton.textContent = "▶ Iniciar recorrido";
-  }
 
-  function flattenLatLngs(input, out=[]) {
-    if (!Array.isArray(input)) return out;
-    if (input.length && input[0] && typeof input[0].lat === "number") {
-      input.forEach(p => out.push(p));
-    } else {
-      input.forEach(child => flattenLatLngs(child, out));
-    }
-    return out;
-  }
 
-  function longestPath(group) {
-    let best = [], bestLength = 0;
-    group.eachLayer(layer => {
-      if (typeof layer.getLatLngs !== "function") return;
-      const paths = [];
-      flattenLatLngs(layer.getLatLngs(), paths);
-      if (paths.length < 2) return;
-      let length = 0;
-      for (let i=1;i<paths.length;i++) length += paths[i-1].distanceTo(paths[i]);
-      if (length > bestLength) { bestLength = length; best = paths; }
-    });
-    return best;
-  }
 
-  function pointAt(path, fraction) {
-    const lengths = [0];
-    for (let i=1;i<path.length;i++) lengths.push(lengths[i-1] + path[i-1].distanceTo(path[i]));
-    const total = lengths[lengths.length-1];
-    const target = Math.max(0,Math.min(1,fraction))*total;
-    let i=1;
-    while (i<lengths.length-1 && lengths[i] < target) i++;
-    const seg = lengths[i]-lengths[i-1];
-    const t = seg ? (target-lengths[i-1])/seg : 0;
-    return L.latLng(
-      path[i-1].lat + (path[i].lat-path[i-1].lat)*t,
-      path[i-1].lng + (path[i].lng-path[i-1].lng)*t
-    );
-  }
 
-  function setupRoute(name) {
-    clearSimulation();
-    const group = groups[name];
-    if (!group) return;
-    if (!map.hasLayer(group)) group.addTo(map);
-    activePath = longestPath(group);
-    if (activePath.length < 2) {
-      statusText.textContent = "No se pudo obtener una geometría continua para esta ruta.";
-      return;
-    }
-    glowLine = L.polyline(activePath, {
-      color:"#f5c84b", weight:9, opacity:.62, lineCap:"round", lineJoin:"round",
-      interactive:false
-    }).addTo(map);
-    originMarker = L.marker(activePath[0], {
-      interactive:false, icon:L.divIcon({className:"",html:'<div class="mobility-pulse"></div>',iconSize:[16,16],iconAnchor:[8,8]})
-    }).addTo(map);
-    destinationMarker = L.circleMarker(activePath[activePath.length-1], {
-      radius:7,color:"#fff",weight:3,fillColor:"#d95d68",fillOpacity:1,interactive:false
-    }).addTo(map);
-    busMarker = L.marker(activePath[0], {
-      interactive:false, zIndexOffset:1500,
-      icon:L.divIcon({className:"",html:'<div class="mobility-bus-marker"><i class="fa-solid fa-bus"></i></div>',iconSize:[38,38],iconAnchor:[19,19]})
-    }).addTo(map);
-    map.fitBounds(L.latLngBounds(activePath), {padding:[55,55],maxZoom:13});
-    statusText.textContent = "Ruta preparada. Simulación ilustrativa, no es seguimiento GPS en tiempo real.";
-  }
+<style id="continuous-flow-style">
+.flow-arrow {
+  width:26px;height:26px;display:flex;align-items:center;justify-content:center;
+  color:#fff;font-size:21px;font-weight:900;line-height:1;
+  text-shadow:0 1px 4px #102b46,0 0 7px #102b46;
+  filter:drop-shadow(0 1px 2px rgba(0,0,0,.65));
+}
+.flow-legend {
+  background:rgba(15,39,60,.94);color:#fff;padding:9px 12px;border-radius:10px;
+  font:11px Arial,sans-serif;box-shadow:0 2px 10px #0004;line-height:1.45;
+  max-width:220px;border:1px solid rgba(255,255,255,.2)
+}
+.flow-legend b {font-size:12px;color:#f5d36b}
+@media(max-width:700px){.flow-legend{font-size:9px;padding:7px 9px;max-width:175px}}
+</style>
+<script id="continuous-bidirectional-flow">
+(function(){
+ const map=map_0731f1b4d680496df2ac5f62c33687f5;
+ const groups={
+  "Central de Autobuses - Silao": feature_group_749a210daa9e1f37c51e210263d21b3f,
+  "Guanajuato - Cerro del Cubilete": feature_group_5e360495cfef4709dc93affe34b000d1,
+  "Guanajuato - El Cubilete": feature_group_2fb3ac01b1d735c35800f6a560a50794,
+  "Guanajuato - Los Infantes": feature_group_e550b38195baff1ff73362d456b407b4,
+  "Guanajuato - Xoconoxtle": feature_group_b458cc08af5aa951dfe8aa18a1f25b48,
+ };
+ const tracks=[];
+ const duration=18000;
+ let raf=null, last=null;
 
-  function tick(timestamp) {
-    if (!startTime) startTime = timestamp;
-    const elapsed = timestamp - startTime + pausedAt;
-    const fraction = Math.min(1, elapsed/duration);
-    const point = pointAt(activePath, fraction);
-    if (busMarker) busMarker.setLatLng(point);
-    if (progressBar) progressBar.style.width = (fraction*100).toFixed(1)+"%";
-    if (fraction < 1) {
-      raf = requestAnimationFrame(tick);
-    } else {
-      raf = null; isPaused = false; lastFrameTime = null;
-      playButton.textContent = "↻ Repetir recorrido";
-      statusText.textContent = "Recorrido ilustrativo completado. Puedes repetirlo o elegir otra ruta.";
-    }
-  }
-
-  function playPause() {
-    if (activePath.length < 2) setupRoute(select.value);
-    if (activePath.length < 2) return;
-    if (raf && !isPaused) {
-      cancelAnimationFrame(raf); raf = null; isPaused = true;
-      pausedAt += performance.now() - startTime;
-      playButton.textContent = "▶ Continuar";
-      statusText.textContent = "Simulación pausada.";
-      return;
-    }
-    if (elapsedBeforePause >= duration) {{
-      elapsedBeforePause = 0;
-      if (busMarker) busMarker.setLatLng(activePath[0]);
-      if (progressBar) progressBar.style.width = "0%";
-    }}
-    lastFrameTime = null;
-    isPaused = false;
-    playButton.textContent = "Ⅱ Pausar";
-    statusText.textContent = "Autobús en movimiento · simulación ilustrativa.";
-    raf = requestAnimationFrame(tick);
-  }
-
-  const control = L.control({position:"bottomright"});
-  control.onAdd = function() {
-    const div = L.DomUtil.create("div","leaflet-control");
-    div.id = "mobility-motion-control";
-    div.innerHTML = `
-      <div class="mm-kicker">GUANAJUATO MOBILITY</div>
-      <div class="mm-title">Simulación de recorrido</div>
-      <select aria-label="Seleccionar ruta" id="mm-route">
-        <option value="Central de Autobuses - Silao">Central de Autobuses - Silao</option><option value="Guanajuato - Cerro del Cubilete">Guanajuato - Cerro del Cubilete</option><option value="Guanajuato - El Cubilete">Guanajuato - El Cubilete</option><option value="Guanajuato - Los Infantes">Guanajuato - Los Infantes</option><option value="Guanajuato - Xoconoxtle">Guanajuato - Xoconoxtle</option>
-      </select>
-      <div class="mm-actions">
-        <button id="mm-play">▶ Iniciar recorrido</button>
-        <button id="mm-reset" class="mm-secondary">↺ Reiniciar</button>
-      </div>
-      <div class="mm-progress"><span id="mm-progress"></span></div>
-      <div class="mm-status" id="mm-status">Selecciona una ruta y pulsa Iniciar recorrido.</div>
-    `;
-    L.DomEvent.disableClickPropagation(div);
-    L.DomEvent.disableScrollPropagation(div);
-    return div;
-  };
-  control.addTo(map);
-
-  setTimeout(() => {
-    routeSelect = document.getElementById("mm-route");
-    playButton = document.getElementById("mm-play");
-    progressBar = document.getElementById("mm-progress");
-    statusText = document.getElementById("mm-status");
-    const resetButton = document.getElementById("mm-reset");
-    if (!select || !playButton || !statusText) return;
-    select.addEventListener("change", () => {
-      playButton.textContent = "▶ Iniciar recorrido";
-      setupRoute(select.value);
-    });
-    playButton.addEventListener("click", playPause);
-    resetButton.addEventListener("click", () => {
-      setupRoute(select.value);
-      playButton.textContent = "▶ Iniciar recorrido";
-    });
-    setupRoute(select.value);
-  }, 350);
+ function extractLines(layer,out){
+   if(layer && typeof layer.getLatLngs==="function"){
+     const raw=layer.getLatLngs();
+     function flatten(x,arr){
+       if(!Array.isArray(x))return;
+       if(x.length && x[0] && typeof x[0].lat==="number") x.forEach(p=>arr.push(p));
+       else x.forEach(y=>flatten(y,arr));
+     }
+     const pts=[]; flatten(raw,pts);
+     if(pts.length>1) out.push(pts);
+   }
+   if(layer && typeof layer.eachLayer==="function") layer.eachLayer(child=>extractLines(child,out));
+ }
+ function pathMetrics(path){
+   const cum=[0];
+   for(let i=1;i<path.length;i++) cum.push(cum[i-1]+path[i-1].distanceTo(path[i]));
+   return {cum,total:cum[cum.length-1]};
+ }
+ function atDistance(path,metrics,distance){
+   const d=((distance%metrics.total)+metrics.total)%metrics.total;
+   let lo=1;
+   while(lo<metrics.cum.length-1 && metrics.cum[lo]<d)lo++;
+   const seg=metrics.cum[lo]-metrics.cum[lo-1];
+   const t=seg?(d-metrics.cum[lo-1])/seg:0;
+   const a=path[lo-1],b=path[lo];
+   const lat=a.lat+(b.lat-a.lat)*t, lng=a.lng+(b.lng-a.lng)*t;
+   const angle=Math.atan2(b.lng-a.lng,b.lat-a.lat)*180/Math.PI;
+   return {point:L.latLng(lat,lng),angle};
+ }
+ function makeArrow(color){
+   return L.divIcon({
+     className:"",
+     html:`<div class="flow-arrow" style="color:${color};transform:rotate(0deg)">➤</div>`,
+     iconSize:[26,26],iconAnchor:[13,13]
+   });
+ }
+ function init(){
+   Object.entries(groups).forEach(([name,group],routeIndex)=>{
+     const lines=[]; extractLines(group,lines);
+     lines.forEach((path,lineIndex)=>{
+       const metrics=pathMetrics(path);
+       if(metrics.total<30)return;
+       const palette=["#ffd34e","#4dd7c8","#ff8b75","#b9a2ff","#7fd0ff"];
+       const color=palette[routeIndex%palette.length];
+       // One arrow in each direction, continuously looping along the same route geometry.
+       [1,-1].forEach((direction,arrowIndex)=>{
+         const marker=L.marker(path[0],{icon:makeArrow(color),interactive:false,zIndexOffset:1200}).addTo(map);
+         tracks.push({marker,path,metrics,direction,phase:arrowIndex*0.48+lineIndex*0.13, color});
+       });
+     });
+   });
+   const legend=L.control({position:"bottomright"});
+   legend.onAdd=function(){
+     const div=L.DomUtil.create("div","flow-legend");
+     div.innerHTML='<b>Flujo de rutas · animación continua</b><br>➤ Sentido de ida &nbsp; ◀ Sentido de regreso<br><span style="opacity:.8">Movimiento ilustrativo sobre los trazos geográficos; no representa GPS en tiempo real.</span>';
+     L.DomEvent.disableClickPropagation(div);
+     return div;
+   };
+   legend.addTo(map);
+   if(tracks.length) raf=requestAnimationFrame(tick);
+ }
+ function tick(now){
+   if(last===null)last=now;
+   const delta=now-last;last=now;
+   tracks.forEach(track=>{
+     const speed=track.metrics.total/duration;
+     const phase=((now%duration)/duration+track.phase)%1;
+     const fraction=track.direction===1?phase:1-phase;
+     const d=fraction*track.metrics.total;
+     const pos=atDistance(track.path,track.metrics,d);
+     track.marker.setLatLng(pos.point);
+     const el=track.marker.getElement();
+     if(el){
+       const arrow=el.querySelector(".flow-arrow");
+       if(arrow)arrow.style.transform=`rotate(${pos.angle+(track.direction===-1?180:0)}deg)`;
+     }
+   });
+   raf=requestAnimationFrame(tick);
+ }
+ if(document.readyState==="complete") setTimeout(init,700);
+ else window.addEventListener("load",()=>setTimeout(init,700));
 })();
 </script>
 
