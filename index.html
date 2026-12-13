@@ -1044,4 +1044,218 @@
             );
         
 </script>
+
+<style id="mobility-motion-style">
+#mobility-motion-control {
+  background:rgba(13,34,54,.96); color:#fff; padding:12px;
+  border:1px solid rgba(255,255,255,.22); border-radius:13px;
+  box-shadow:0 5px 22px rgba(0,0,0,.28); width:265px;
+  font-family:Arial,sans-serif;
+}
+#mobility-motion-control .mm-kicker {font-size:9px;letter-spacing:1.4px;font-weight:800;color:#9fc5df;margin-bottom:5px}
+#mobility-motion-control .mm-title {font-size:14px;font-weight:800;margin-bottom:8px}
+#mobility-motion-control select {
+  width:100%; padding:8px 9px; border-radius:7px; border:1px solid #b7c8d5;
+  background:#fff;color:#14283b;font-size:12px;margin-bottom:8px;
+}
+#mobility-motion-control .mm-actions {display:flex;gap:7px}
+#mobility-motion-control button {
+  flex:1;border:0;border-radius:7px;padding:9px 7px;font-size:12px;
+  font-weight:800;cursor:pointer;background:#1d9b78;color:white;
+}
+#mobility-motion-control button.mm-secondary {background:#e8eef3;color:#183149}
+#mobility-motion-control button:disabled {opacity:.45;cursor:not-allowed}
+#mobility-motion-control .mm-status {font-size:10px;color:#d3e2ec;margin-top:8px;line-height:1.35}
+#mobility-motion-control .mm-progress {height:5px;background:#506477;border-radius:9px;overflow:hidden;margin-top:7px}
+#mobility-motion-control .mm-progress span {display:block;height:100%;width:0;background:#f7c84b;transition:width .08s linear}
+.mobility-bus-marker {background:#f5c84b;border:3px solid white;border-radius:50%;width:38px;height:38px;
+  display:flex;align-items:center;justify-content:center;color:#12314b;font-size:18px;
+  box-shadow:0 2px 13px rgba(0,0,0,.45)}
+.mobility-pulse {width:16px;height:16px;border-radius:50%;background:#1d9b78;border:3px solid white;
+  box-shadow:0 0 0 7px rgba(29,155,120,.22)}
+@media (max-width:700px) {
+  #mobility-motion-control {width:min(245px, calc(100vw - 92px));padding:9px;border-radius:11px}
+  #mobility-motion-control .mm-title {font-size:12px}
+  #mobility-motion-control select {font-size:11px;padding:7px}
+  #mobility-motion-control button {font-size:11px;padding:8px 5px}
+  #mobility-motion-control .mm-status {font-size:9px}
+}
+</style>
+<script id="mobility-motion-script">
+(function() {
+  const map = map_0731f1b4d680496df2ac5f62c33687f5;
+  const routes = {};
+  const groups = {
+    "Central de Autobuses - Silao": feature_group_749a210daa9e1f37c51e210263d21b3f,
+    "Guanajuato - Cerro del Cubilete": feature_group_5e360495cfef4709dc93affe34b000d1,
+    "Guanajuato - El Cubilete": feature_group_2fb3ac01b1d735c35800f6a560a50794,
+    "Guanajuato - Los Infantes": feature_group_e550b38195baff1ff73362d456b407b4,
+    "Guanajuato - Xoconoxtle": feature_group_b458cc08af5aa951dfe8aa18a1f25b48,
+  };
+  let busMarker = null, originMarker = null, destinationMarker = null, glowLine = null;
+  let raf = null, elapsedBeforePause = 0, lastFrameTime = null, isPaused = false, duration = 14000, activePath = [], routeSelect = null;
+  let progressBar, statusText, playButton;
+
+  function clearSimulation() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = null; elapsedBeforePause = 0; lastFrameTime = null; isPaused = false;
+    [busMarker, originMarker, destinationMarker, glowLine].forEach(layer => {
+      if (layer && map.hasLayer(layer)) map.removeLayer(layer);
+    });
+    busMarker = originMarker = destinationMarker = glowLine = null;
+    activePath = [];
+    if (progressBar) progressBar.style.width = "0%";
+    if (statusText) statusText.textContent = "Selecciona una ruta y pulsa Iniciar recorrido.";
+    if (playButton) playButton.textContent = "▶ Iniciar recorrido";
+  }
+
+  function flattenLatLngs(input, out=[]) {
+    if (!Array.isArray(input)) return out;
+    if (input.length && input[0] && typeof input[0].lat === "number") {
+      input.forEach(p => out.push(p));
+    } else {
+      input.forEach(child => flattenLatLngs(child, out));
+    }
+    return out;
+  }
+
+  function longestPath(group) {
+    let best = [], bestLength = 0;
+    group.eachLayer(layer => {
+      if (typeof layer.getLatLngs !== "function") return;
+      const paths = [];
+      flattenLatLngs(layer.getLatLngs(), paths);
+      if (paths.length < 2) return;
+      let length = 0;
+      for (let i=1;i<paths.length;i++) length += paths[i-1].distanceTo(paths[i]);
+      if (length > bestLength) { bestLength = length; best = paths; }
+    });
+    return best;
+  }
+
+  function pointAt(path, fraction) {
+    const lengths = [0];
+    for (let i=1;i<path.length;i++) lengths.push(lengths[i-1] + path[i-1].distanceTo(path[i]));
+    const total = lengths[lengths.length-1];
+    const target = Math.max(0,Math.min(1,fraction))*total;
+    let i=1;
+    while (i<lengths.length-1 && lengths[i] < target) i++;
+    const seg = lengths[i]-lengths[i-1];
+    const t = seg ? (target-lengths[i-1])/seg : 0;
+    return L.latLng(
+      path[i-1].lat + (path[i].lat-path[i-1].lat)*t,
+      path[i-1].lng + (path[i].lng-path[i-1].lng)*t
+    );
+  }
+
+  function setupRoute(name) {
+    clearSimulation();
+    const group = groups[name];
+    if (!group) return;
+    if (!map.hasLayer(group)) group.addTo(map);
+    activePath = longestPath(group);
+    if (activePath.length < 2) {
+      statusText.textContent = "No se pudo obtener una geometría continua para esta ruta.";
+      return;
+    }
+    glowLine = L.polyline(activePath, {
+      color:"#f5c84b", weight:9, opacity:.62, lineCap:"round", lineJoin:"round",
+      interactive:false
+    }).addTo(map);
+    originMarker = L.marker(activePath[0], {
+      interactive:false, icon:L.divIcon({className:"",html:'<div class="mobility-pulse"></div>',iconSize:[16,16],iconAnchor:[8,8]})
+    }).addTo(map);
+    destinationMarker = L.circleMarker(activePath[activePath.length-1], {
+      radius:7,color:"#fff",weight:3,fillColor:"#d95d68",fillOpacity:1,interactive:false
+    }).addTo(map);
+    busMarker = L.marker(activePath[0], {
+      interactive:false, zIndexOffset:1500,
+      icon:L.divIcon({className:"",html:'<div class="mobility-bus-marker"><i class="fa-solid fa-bus"></i></div>',iconSize:[38,38],iconAnchor:[19,19]})
+    }).addTo(map);
+    map.fitBounds(L.latLngBounds(activePath), {padding:[55,55],maxZoom:13});
+    statusText.textContent = "Ruta preparada. Simulación ilustrativa, no es seguimiento GPS en tiempo real.";
+  }
+
+  function tick(timestamp) {
+    if (!startTime) startTime = timestamp;
+    const elapsed = timestamp - startTime + pausedAt;
+    const fraction = Math.min(1, elapsed/duration);
+    const point = pointAt(activePath, fraction);
+    if (busMarker) busMarker.setLatLng(point);
+    if (progressBar) progressBar.style.width = (fraction*100).toFixed(1)+"%";
+    if (fraction < 1) {
+      raf = requestAnimationFrame(tick);
+    } else {
+      raf = null; isPaused = false; lastFrameTime = null;
+      playButton.textContent = "↻ Repetir recorrido";
+      statusText.textContent = "Recorrido ilustrativo completado. Puedes repetirlo o elegir otra ruta.";
+    }
+  }
+
+  function playPause() {
+    if (activePath.length < 2) setupRoute(select.value);
+    if (activePath.length < 2) return;
+    if (raf && !isPaused) {
+      cancelAnimationFrame(raf); raf = null; isPaused = true;
+      pausedAt += performance.now() - startTime;
+      playButton.textContent = "▶ Continuar";
+      statusText.textContent = "Simulación pausada.";
+      return;
+    }
+    if (elapsedBeforePause >= duration) {{
+      elapsedBeforePause = 0;
+      if (busMarker) busMarker.setLatLng(activePath[0]);
+      if (progressBar) progressBar.style.width = "0%";
+    }}
+    lastFrameTime = null;
+    isPaused = false;
+    playButton.textContent = "Ⅱ Pausar";
+    statusText.textContent = "Autobús en movimiento · simulación ilustrativa.";
+    raf = requestAnimationFrame(tick);
+  }
+
+  const control = L.control({position:"bottomright"});
+  control.onAdd = function() {
+    const div = L.DomUtil.create("div","leaflet-control");
+    div.id = "mobility-motion-control";
+    div.innerHTML = `
+      <div class="mm-kicker">GUANAJUATO MOBILITY</div>
+      <div class="mm-title">Simulación de recorrido</div>
+      <select aria-label="Seleccionar ruta" id="mm-route">
+        <option value="Central de Autobuses - Silao">Central de Autobuses - Silao</option><option value="Guanajuato - Cerro del Cubilete">Guanajuato - Cerro del Cubilete</option><option value="Guanajuato - El Cubilete">Guanajuato - El Cubilete</option><option value="Guanajuato - Los Infantes">Guanajuato - Los Infantes</option><option value="Guanajuato - Xoconoxtle">Guanajuato - Xoconoxtle</option>
+      </select>
+      <div class="mm-actions">
+        <button id="mm-play">▶ Iniciar recorrido</button>
+        <button id="mm-reset" class="mm-secondary">↺ Reiniciar</button>
+      </div>
+      <div class="mm-progress"><span id="mm-progress"></span></div>
+      <div class="mm-status" id="mm-status">Selecciona una ruta y pulsa Iniciar recorrido.</div>
+    `;
+    L.DomEvent.disableClickPropagation(div);
+    L.DomEvent.disableScrollPropagation(div);
+    return div;
+  };
+  control.addTo(map);
+
+  setTimeout(() => {
+    routeSelect = document.getElementById("mm-route");
+    playButton = document.getElementById("mm-play");
+    progressBar = document.getElementById("mm-progress");
+    statusText = document.getElementById("mm-status");
+    const resetButton = document.getElementById("mm-reset");
+    if (!select || !playButton || !statusText) return;
+    select.addEventListener("change", () => {
+      playButton.textContent = "▶ Iniciar recorrido";
+      setupRoute(select.value);
+    });
+    playButton.addEventListener("click", playPause);
+    resetButton.addEventListener("click", () => {
+      setupRoute(select.value);
+      playButton.textContent = "▶ Iniciar recorrido";
+    });
+    setupRoute(select.value);
+  }, 350);
+})();
+</script>
+
 </html>
